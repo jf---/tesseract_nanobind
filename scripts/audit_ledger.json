@@ -707,9 +707,6 @@
     "PIQPSolver.setDefaultPIQPSettings": {
       "wont_fix": "Fills an out-param; `PIQPSolver.defaultSettings()` returns the same settings."
     },
-    "PIQPSparseSolver": {
-      "wont_fix": "piqp has no binding module of its own; trajopt_sqp owns the Python type, as the solver profiles' settings."
-    },
     "PIQPStatus": {
       "wont_fix": "piqp has no binding module of its own; trajopt_sqp owns the Python type, as the solver profiles' settings."
     },
