@@ -22,4 +22,7 @@ packages = [
   "ccd[double-precision]", "gperftools",
   # The toppra backend of the time parameterization (overlay ports, vcpkg has neither)
   "toppra", "pinocchio",
+  # Overlay ports (.github/workflows/vcpkg_overlays): PIQP 0.8.0 built with BLASFEO, which its
+  # sparse_multistage KKT solver needs. trajopt's piqp wrapper finds this one and clones none.
+  "blasfeo", "piqp",
 ]
