@@ -284,8 +284,11 @@ test-benchmark = { cmd = "python -m pytest tests/benchmarks -q", depends-on = [
 ], description = "Run benchmark tests (serial, no xdist)" }
 lint = "ruff check ."
 fmt = "ruff format ."
-native-build = { cmd = "python scripts/native_stack.py all", description = "Build the native C++ stack into .native/<triplet>, exactly as the wheel workflow does (scripts/native_stack.py); skipped when its inputs are unchanged" }
-install = { cmd = "python scripts/native_stack.py exec -- pip install packaging/tesseract-robotics-nanobind-support --no-deps --no-build-isolation && python scripts/native_stack.py exec -- pip install -e . --no-build-isolation", depends-on = [
+# --blasfeo-prefix: the blasfeo env's prefix, which another env's task cannot name, so pixi prints
+# it (wherever envs live, detached or not), installing the env from the lock first if needed;
+# --locked fails on a lock out of date. native_stack.py refuses an empty or BLASFEO-less prefix.
+native-build = { cmd = '''python scripts/native_stack.py all --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')"''', description = "Build the native C++ stack into .native/<triplet>, exactly as the wheel workflow does (scripts/native_stack.py); skipped when its inputs are unchanged" }
+install = { cmd = '''python scripts/native_stack.py exec --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')" -- pip install packaging/tesseract-robotics-nanobind-support --no-deps --no-build-isolation && python scripts/native_stack.py exec --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')" -- pip install -e . --no-build-isolation''', depends-on = [
     "native-build",
 ], description = "Install the bindings (editable) and the support data against .native/<triplet>" }
 build = { depends-on = [
@@ -312,8 +315,8 @@ stubs-check = { cmd = "python scripts/generate_stubs.py --check", description = 
 
 [tool.pixi.target.osx-arm64.tasks]
 # Same as above plus the libomp prefix: Apple clang has no OpenMP of its own.
-native-build = { cmd = "python scripts/native_stack.py all --libomp-prefix $CONDA_PREFIX", description = "Build the native C++ stack into .native/<triplet>, exactly as the wheel workflow does (scripts/native_stack.py); skipped when its inputs are unchanged" }
-install = { cmd = "python scripts/native_stack.py exec --libomp-prefix $CONDA_PREFIX -- pip install packaging/tesseract-robotics-nanobind-support --no-deps --no-build-isolation && python scripts/native_stack.py exec --libomp-prefix $CONDA_PREFIX -- pip install -e . --no-build-isolation", depends-on = [
+native-build = { cmd = '''python scripts/native_stack.py all --libomp-prefix $CONDA_PREFIX --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')"''', description = "Build the native C++ stack into .native/<triplet>, exactly as the wheel workflow does (scripts/native_stack.py); skipped when its inputs are unchanged" }
+install = { cmd = '''python scripts/native_stack.py exec --libomp-prefix $CONDA_PREFIX --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')" -- pip install packaging/tesseract-robotics-nanobind-support --no-deps --no-build-isolation && python scripts/native_stack.py exec --libomp-prefix $CONDA_PREFIX --blasfeo-prefix "$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')" -- pip install -e . --no-build-isolation''', depends-on = [
     "native-build",
 ], description = "Install the bindings (editable) and the support data against .native/<triplet>" }
 
@@ -359,6 +362,21 @@ python = "3.14.*"
 
 [tool.pixi.feature.wheel-py315.dependencies]
 python = "3.15.*"
+
+# BLASFEO for trajopt's PIQP (sparse_multistage): scripts/native_stack.py --blasfeo-prefix takes
+# this env's prefix, and the macOS repair bundles its libblasfeo. Its own env, holding only
+# libblasfeo and its dependencies: the prefix's include/ becomes an include dir of PIQP's
+# consumers. x86-64 takes the X64_INTEL_CORE build (conda-forge's build number 100+n,
+# `_x86_64-microarch-level >=1`), not X64_INTEL_HASWELL (300+n, `>=3`), which runs on fewer CPUs
+# than a wheel installs on. packaging/tests/test_blasfeo_env.py checks the lock.
+[tool.pixi.feature.blasfeo.dependencies]
+libblasfeo = "==0.1.4.3"
+
+[tool.pixi.feature.blasfeo.target.linux-64.dependencies]
+libblasfeo = { version = "==0.1.4.3", build = "h5477f3f_102" }
+
+[tool.pixi.feature.blasfeo.target.win-64.dependencies]
+libblasfeo = { version = "==0.1.4.3", build = "hb6b5667_102" }
 
 [tool.pixi.feature.wheel-openmp]
 platforms = ["osx-arm64"]
@@ -469,3 +487,5 @@ wheel-openmp = { features = ["wheel-test", "wheel-py312", "wheel-openmp"], no-de
 audit = { features = ["audit"], solve-group = "audit" }
 docs = { features = ["docs"], no-default-feature = true, solve-group = "docs" }
 packaging-test = { features = ["packaging-test"], no-default-feature = true, solve-group = "default" }
+# No solve group: it never moves the default env.
+blasfeo = { features = ["blasfeo"], no-default-feature = true }

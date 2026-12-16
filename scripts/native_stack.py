@@ -11,10 +11,15 @@ their output: the hash of every input (rosinstall, declarations, overlays, tripl
 the tool versions and the identity of the stage before. A stage whose recorded identity equals
 the current one is skipped.
 
+trajopt builds PIQP with BLASFEO, so the stack's PIQP has the `sparse_multistage` KKT solvers.
+BLASFEO is libblasfeo from the locked `blasfeo` pixi env, handed over by path (`--blasfeo-prefix`,
+that env's prefix); `colcon`, `all` and `exec` refuse to run without it.
+
 Example:
     ```bash
-    python scripts/native_stack.py all --libomp-prefix "$CONDA_PREFIX"
-    python scripts/native_stack.py exec --libomp-prefix "$CONDA_PREFIX" -- pip install -e . --no-build-isolation
+    BLASFEO_PREFIX="$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')"
+    python scripts/native_stack.py all --libomp-prefix "$CONDA_PREFIX" --blasfeo-prefix "$BLASFEO_PREFIX"
+    python scripts/native_stack.py exec --libomp-prefix "$CONDA_PREFIX" --blasfeo-prefix "$BLASFEO_PREFIX" -- pip install -e . --no-build-isolation
     ```
 """
 
@@ -93,6 +98,22 @@ PLUGIN_PATH_VARIABLES = (
 # found /opt/homebrew/bin/dot), so CI's Homebrew ninja, cmake and pkg-config keep working, and
 # libomp is passed by path (openmp_args).
 MACOS_IGNORED_PREFIXES = ("/opt/homebrew", "/usr/local")
+# BLASFEO inside a conda prefix: conda-forge's Windows packages install under Library/.
+WINDOWS_CONDA_LIBRARY = "Library"
+# The BLASFEO install trajopt's PIQP needs, relative to its root. blasfeo_target.h names the
+# kernel target the library was built for (X64_INTEL_CORE, ARMV8A_APPLE_M1, ...).
+BLASFEO_TARGET_HEADER = Path("include") / "blasfeo_target.h"
+BLASFEO_CONFIG_DIR = Path("share") / "cmake" / "blasfeo"
+BLASFEO_CONFIG = BLASFEO_CONFIG_DIR / "blasfeoConfig.cmake"
+# The library the consumers link, by OS (on Windows the import library; the DLL is under bin/).
+BLASFEO_LINK_LIBRARY = {
+    "linux": Path("lib") / "libblasfeo.so",
+    "osx": Path("lib") / "libblasfeo.dylib",
+    "windows": Path("lib") / "blasfeo.lib",
+}
+BLASFEO_WINDOWS_DLL = Path("bin") / "blasfeo.dll"
+# Linux: the directory under the build root that offers the loader libblasfeo and nothing else.
+BLASFEO_LINUX_RUNTIME = "blasfeo_runtime"
 
 
 class NativeStackError(RuntimeError):
@@ -117,6 +138,14 @@ class VcpkgCheckoutMismatchError(NativeStackError):
 
 class CommandFailedError(NativeStackError):
     """A subprocess exited non-zero."""
+
+
+class MissingBlasfeoPrefixError(NativeStackError):
+    """No --blasfeo-prefix: the stack's PIQP is always built with BLASFEO (sparse_multistage)."""
+
+
+class InvalidBlasfeoPrefixError(NativeStackError):
+    """The --blasfeo-prefix does not hold BLASFEO's header, library and CMake config."""
 
 
 @dataclass(frozen=True)
@@ -155,6 +184,7 @@ class Stack:
     root: Path
     binary_cache: Path
     libomp_prefix: Path | None
+    blasfeo_prefix: Path | None
 
     @property
     def host(self) -> Host:
@@ -211,14 +241,75 @@ class Stack:
             return {}
         return {"MACOSX_DEPLOYMENT_TARGET": OSX_DEPLOYMENT_TARGET}
 
+    def blasfeo_root(self) -> Path:
+        """BLASFEO's install root in --blasfeo-prefix: the prefix, or its Library on Windows.
+
+        Raises:
+            MissingBlasfeoPrefixError: No --blasfeo-prefix was given.
+            InvalidBlasfeoPrefixError: The root lacks the header, library or CMake config.
+        """
+        if self.blasfeo_prefix is None:
+            raise MissingBlasfeoPrefixError(
+                "--blasfeo-prefix is required: trajopt's PIQP is built with BLASFEO "
+                "(sparse_multistage). Pass the blasfeo pixi env's prefix: "
+                "pixi run --locked -e blasfeo 'echo $CONDA_PREFIX'"
+            )
+        windows = self.host.name == "windows"
+        root = self.blasfeo_prefix / WINDOWS_CONDA_LIBRARY if windows else self.blasfeo_prefix
+        missing = [p.as_posix() for p in self.blasfeo_files() if not (root / p).is_file()]
+        if missing:
+            raise InvalidBlasfeoPrefixError(
+                f"{root} holds no BLASFEO (missing {', '.join(missing)}); --blasfeo-prefix is "
+                "the prefix of the blasfeo pixi env (pixi install -e blasfeo)"
+            )
+        return root
+
+    def blasfeo_files(self) -> list[Path]:
+        """The files of a BLASFEO install the stack builds against, relative to its root."""
+        files = [BLASFEO_TARGET_HEADER, BLASFEO_LINK_LIBRARY[self.host.name], BLASFEO_CONFIG]
+        if self.host.name == "windows":
+            files.append(BLASFEO_WINDOWS_DLL)
+        return files
+
+    def blasfeo_config_dir(self) -> Path:
+        """blasfeo_DIR: the directory of BLASFEO's blasfeoConfig.cmake."""
+        return self.blasfeo_root() / BLASFEO_CONFIG_DIR
+
+    def blasfeo_runtime_dir(self) -> Path:
+        """The directory the dynamic loader finds libblasfeo in (Windows: the DLL's bin).
+
+        On Linux the env's lib/ also holds conda's libgomp and libgcc_s, which libblasfeo's
+        package depends on; on the loader path they would come before the system's, which the
+        stack is linked against. The loader gets a directory of links to libblasfeo alone, as
+        the shims directory gives the build Apple's libtool alone.
+        """
+        root = self.blasfeo_root()
+        if self.host.name == "windows":
+            return root / "bin"
+        if self.host.name != "linux":
+            return root / "lib"
+        runtime = self.root / BLASFEO_LINUX_RUNTIME
+        runtime.mkdir(parents=True, exist_ok=True)
+        for library in (root / "lib").glob("libblasfeo.so*"):
+            link = runtime / library.name
+            if link.is_symlink() and link.readlink() != library:
+                link.unlink()
+            if not link.is_symlink():
+                link.symlink_to(library)
+        return runtime
+
     def runtime_library_env(self) -> dict[str, str]:
-        """Library search path entries for a process that loads the stack's shared libraries."""
-        libs = os.pathsep.join([str(self.vcpkg_prefix / "lib"), str(self.install / "lib")])
+        """Library search path entries for a process that loads the stack's shared libraries.
+
+        BLASFEO's directory comes after the stack's (see blasfeo_runtime_dir for Linux).
+        """
+        blasfeo = str(self.blasfeo_runtime_dir())
+        libs = os.pathsep.join([str(self.vcpkg_prefix / "lib"), str(self.install / "lib"), blasfeo])
         if self.host.name == "linux":
             return {"LD_LIBRARY_PATH": prepend(libs, os.environ.get("LD_LIBRARY_PATH"))}
         if self.host.name == "osx":
             return {"DYLD_LIBRARY_PATH": prepend(libs, os.environ.get("DYLD_LIBRARY_PATH"))}
-        bins = os.pathsep.join([str(self.vcpkg_prefix / "bin"), str(self.install / "bin")])
+        bins = os.pathsep.join([str(self.vcpkg_prefix / "bin"), str(self.install / "bin"), blasfeo])
         return {"PATH": os.environ["PATH"] + os.pathsep + bins}
 
     def binding_env(self) -> dict[str, str]:
@@ -234,13 +325,17 @@ class Stack:
             # scikit-build-core also tags the wheel from it.
             **self.deployment_target_env(),
         }
+        cmake_args: list[str] = []
         if self.host.name == "osx":
             # descartes_light's exported config needs OpenMP; point it at libomp as colcon does.
             omp = self.openmp_args(prefix="-D")
-            env["CMAKE_ARGS"] = " ".join(
-                f'"{arg}"' if " " in arg else arg
-                for arg in [f"-DCMAKE_OSX_DEPLOYMENT_TARGET={OSX_DEPLOYMENT_TARGET}", *omp]
-            )
+            cmake_args += [f"-DCMAKE_OSX_DEPLOYMENT_TARGET={OSX_DEPLOYMENT_TARGET}", *omp]
+        # trajopt_sqp's config finds PIQP's, which find_dependency()s BLASFEO. As a path, not on
+        # CMAKE_PREFIX_PATH: the conda prefix would offer every other package it holds too.
+        # POSIX separators: scikit-build-core splits CMAKE_ARGS with shlex's POSIX rules, which
+        # would eat a Windows path's backslashes.
+        cmake_args.append(f"-Dblasfeo_DIR={self.blasfeo_config_dir().as_posix()}")
+        env["CMAKE_ARGS"] = " ".join(f'"{arg}"' if " " in arg else arg for arg in cmake_args)
         return env
 
     def openmp_args(self, prefix: str) -> list[str]:
@@ -334,8 +429,27 @@ def vcpkg_identity(stack: Stack) -> dict[str, str]:
     }
 
 
+def blasfeo_identity(stack: Stack) -> str:
+    """The BLASFEO the colcon stage builds PIQP against: its root and the bytes it builds with.
+
+    The bytes are the target header (the kernel target: X64_INTEL_CORE vs HASWELL), the
+    libraries and every file of the CMake config dir; another build of BLASFEO changes at least
+    one. The root is in it too: PIQP's install and the consumers' caches record the path.
+    vcpkg builds nothing against BLASFEO, so only the colcon stage depends on it.
+    """
+    root = stack.blasfeo_root()
+    config = sorted(p for p in (root / BLASFEO_CONFIG_DIR).rglob("*") if p.is_file())
+    files = sorted({root / p for p in stack.blasfeo_files()} | set(config))
+    sha = hashlib.sha256()
+    for file in files:
+        sha.update(file.relative_to(root).as_posix().encode())
+        sha.update(file.read_bytes())
+    return f"{root.as_posix()} sha256:{sha.hexdigest()}"
+
+
 def colcon_identity(stack: Stack) -> dict[str, str]:
     return {
+        "blasfeo": blasfeo_identity(stack),
         **vcpkg_identity(stack),
         "ninja": tool_version("ninja", "--version"),
         "vcpkg_installed": json.dumps(read_identity(stack.vcpkg_prefix.parent), sort_keys=True),
@@ -437,6 +551,12 @@ def colcon_command(stack: Stack) -> tuple[list[str], dict[str, str]]:
         "-DTESSERACT_BUILD_TOPPRA=ON",
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         *(f"-D{variable}={PLUGIN_PATH_PLACEHOLDER}" for variable in PLUGIN_PATH_VARIABLES),
+        # trajopt builds PIQP with BLASFEO, given by path; trajopt_sco and trajopt_sqp find
+        # PIQP's installed config, which find_dependency()s BLASFEO through blasfeo_DIR. The
+        # conda prefix stays off CMAKE_PREFIX_PATH. POSIX separators: trajopt forwards the root
+        # to PIQP's ExternalProject, where a backslash would be read as an escape.
+        f"-DTRAJOPT_PIQP_BLASFEO_ROOT={stack.blasfeo_root().as_posix()}",
+        f"-Dblasfeo_DIR={stack.blasfeo_config_dir().as_posix()}",
     ]
     extra: list[str] = []
     if host == "linux":
@@ -499,9 +619,17 @@ def stage(name: str, stack: Stack) -> None:
         directory, identity, build = stack.vcpkg_prefix.parent, vcpkg_identity(stack), build_vcpkg
     else:
         directory, identity, build = stack.install, colcon_identity(stack), build_colcon
-    if read_identity(directory) == identity:
+    recorded = read_identity(directory)
+    if recorded == identity:
         print(f"{name}: up to date ({directory})")
         return
+    if name == "colcon" and recorded is not None and recorded.get("blasfeo") != identity["blasfeo"]:
+        # trajopt's piqp package uses an installed PIQP when it finds one (and refuses one built
+        # without the given BLASFEO), so the PIQP of the earlier build must go: start clean.
+        for stale in (stack.root / "ws" / "build", stack.install):
+            if stale.exists():
+                print(f"colcon: BLASFEO changed, removing {stale}", flush=True)
+                shutil.rmtree(stale)
     build(stack)
     write_identity(directory, identity)
 
@@ -509,11 +637,15 @@ def stage(name: str, stack: Stack) -> None:
 def build_stack(args: argparse.Namespace) -> Stack:
     triplet = args.triplet or host_triplet()
     root = (args.root or REPO / ".native" / triplet).resolve()
+    if args.blasfeo_prefix == "":
+        # A pixi task's `$(...)` that printed nothing; Path("") would be the working directory.
+        raise MissingBlasfeoPrefixError("--blasfeo-prefix is empty")
     return Stack(
         triplet=triplet,
         root=root,
         binary_cache=(args.binary_cache or root / "vcpkg_cache").resolve(),
         libomp_prefix=args.libomp_prefix,
+        blasfeo_prefix=Path(args.blasfeo_prefix).resolve() if args.blasfeo_prefix else None,
     )
 
 
@@ -534,6 +666,11 @@ def main(argv: list[str]) -> None:
         type=Path,
         help="macOS: prefix holding include/omp.h and lib/libomp.dylib",
     )
+    parser.add_argument(
+        "--blasfeo-prefix",
+        help="the blasfeo pixi env's prefix (colcon, all and exec need it); BLASFEO is in it, "
+        "under Library on Windows",
+    )
     parser.add_argument("rest", nargs="*", help="exec: the command, after --")
     args = parser.parse_args(argv)
     if args.command == "github-env":
@@ -542,6 +679,9 @@ def main(argv: list[str]) -> None:
             env_file.write(f"VCPKG_REVISION={declarations()['vcpkg']['revision']}\n")
         return
     stack = build_stack(args)
+    if args.command in ("colcon", "all", "exec"):
+        # Before any stage: `all` would otherwise fetch the sources and build vcpkg first.
+        stack.blasfeo_root()
     if args.command == "exec":
         run(args.rest, env=stack.binding_env())
         return
