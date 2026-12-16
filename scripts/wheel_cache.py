@@ -21,6 +21,7 @@ NATIVE_INPUTS = (
     ".github/workflows/wheels.yml",
     ".github/workflows/vcpkg_",
     ".github/actions/native-cache/",
+    ".github/actions/native-linux/",
     "scripts/wheel_cache",
     "scripts/native_stack",
     "upstream/",
@@ -31,8 +32,16 @@ class MissingBuildEnvironmentError(RuntimeError):
     """Required hosted-runner metadata is unavailable."""
 
 
-class LibompRecordError(RuntimeError):
+class CondaRecordError(RuntimeError):
+    """A prefix the stack builds against does not hold exactly one record of its conda package."""
+
+
+class LibompRecordError(CondaRecordError):
     """The libomp prefix does not hold exactly one conda llvm-openmp record."""
+
+
+class BlasfeoRecordError(CondaRecordError):
+    """The BLASFEO prefix does not hold exactly one conda libblasfeo record."""
 
 
 def native_inputs_changed(paths: list[str]) -> bool:
@@ -67,21 +76,36 @@ def command(*args: str, cwd: Path | None = None) -> str:
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def libomp_identity(prefix: Path) -> str:
-    """`name version build` of the llvm-openmp conda package installed in `prefix`."""
-    records = sorted((prefix / "conda-meta").glob("llvm-openmp-*.json"))
+def conda_identity(prefix: Path, package: str, error: type[CondaRecordError]) -> str:
+    """`name version build` of the one `package` conda record installed in `prefix`."""
+    records = sorted((prefix / "conda-meta").glob(f"{package}-*.json"))
     if len(records) != 1:
-        found = "no llvm-openmp record" if not records else f"{len(records)} llvm-openmp records"
-        raise LibompRecordError(f"{found} in {prefix / 'conda-meta'}")
+        found = f"no {package} record" if not records else f"{len(records)} {package} records"
+        raise error(f"{found} in {prefix / 'conda-meta'}")
     record = json.loads(records[0].read_text())
     return f"{record['name']} {record['version']} {record['build']}"
+
+
+def libomp_identity(prefix: Path) -> str:
+    """`name version build` of the llvm-openmp conda package installed in `prefix`."""
+    return conda_identity(prefix, "llvm-openmp", LibompRecordError)
+
+
+def blasfeo_identity(prefix: Path) -> str:
+    """`name version build` of the libblasfeo conda package installed in `prefix`.
+
+    The build string names the kernel target on x86-64 (100+n X64_INTEL_CORE, 300+n HASWELL),
+    which PIQP is compiled against.
+    """
+    return conda_identity(prefix, "libblasfeo", BlasfeoRecordError)
 
 
 def build_environment(platform: str, workspace: Path) -> dict[str, str]:
     """Record actual compiler/runtime versions and the non-relocatable install prefix.
 
     On macOS the stack links libomp from `$LIBOMP_PREFIX`, the locked pixi env, so its conda
-    record is part of the key.
+    record is part of the key. On every platform trajopt's PIQP is compiled against libblasfeo
+    from `$BLASFEO_PREFIX`, the locked `blasfeo` env, so its record is part of the key too.
     """
     if not os.environ.get("ImageVersion"):
         raise MissingBuildEnvironmentError("Hosted runner ImageVersion is required")
@@ -102,6 +126,9 @@ def build_environment(platform: str, workspace: Path) -> dict[str, str]:
             if not os.environ.get("LIBOMP_PREFIX"):
                 raise MissingBuildEnvironmentError("LIBOMP_PREFIX is required on macOS")
             libomp = libomp_identity(Path(os.environ["LIBOMP_PREFIX"]))
+    if not os.environ.get("BLASFEO_PREFIX"):
+        raise MissingBuildEnvironmentError("BLASFEO_PREFIX is required")
+    blasfeo = blasfeo_identity(Path(os.environ["BLASFEO_PREFIX"]))
     return {
         "workspace": str(workspace.resolve()),
         "platform": platform,
@@ -109,12 +136,13 @@ def build_environment(platform: str, workspace: Path) -> dict[str, str]:
         "compiler": compiler,
         "homebrew": homebrew,
         "libomp": libomp,
+        "blasfeo": blasfeo,
     }
 
 
 def native_artifact_name(environment: dict[str, str]) -> str:
     """Use readable platform and toolchain versions as the artifact name."""
-    keys = ("platform", "image", "compiler", "homebrew", "libomp")
+    keys = ("platform", "image", "compiler", "homebrew", "libomp", "blasfeo")
     versions = "-".join(environment[k] for k in keys)
     return "native-stack-" + re.sub(r"[^a-zA-Z0-9_.-]+", "-", versions).strip("-")
 

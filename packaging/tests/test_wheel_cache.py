@@ -88,6 +88,7 @@ def prepare_discovery(tmp_path, monkeypatch):
         "compiler": "gcc-13",
         "homebrew": "",
         "libomp": "",
+        "blasfeo": "libblasfeo 0.1.4.3 h5477f3f_102",
     }
     monkeypatch.setattr(cache, "build_environment", lambda *_: environment)
     monkeypatch.setattr(cache, "producer_revision", lambda *_: "actual-merge-revision")
