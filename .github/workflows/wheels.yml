@@ -2,8 +2,9 @@ name: Python Wheels
 
 # Builds, tests and publishes the PyPI wheels the same way the tesseract_python SWIG wheels are
 # built: the tesseract C++ stack is built from source with colcon against vcpkg dependencies on every
-# platform (no conda packages, except macOS's libomp: conda-forge's llvm-openmp from the locked pixi
-# env, as the local build uses), then the wheel is repaired with auditwheel/delvewheel/batched Mach-O edits. The
+# platform (no conda packages, except conda-forge's libblasfeo from the locked pixi env `blasfeo` on
+# every platform, the X64_INTEL_CORE build on x86-64, and macOS's libomp: conda-forge's llvm-openmp
+# from the locked pixi env, as the local build uses), then the wheel is repaired with auditwheel/delvewheel/batched Mach-O edits. The
 # plugin factories are linked into the extension modules and registered through their anchors
 # (boost_plugin_loader::addSymbolLibraryToSearchLibrariesEnv), so the repair tools bundle them like
 # any other dependency and the plugin loaders find the bundled copies by path.
@@ -127,11 +128,20 @@ jobs:
         VCPKG_PREFIX=$GITHUB_WORKSPACE/vcpkg/installed/${{ matrix.config.vcpkg_triplet }}
         export TESSERACT_CPP_PREFIX=$GITHUB_WORKSPACE/ws/install
         export CMAKE_PREFIX_PATH=$TESSERACT_CPP_PREFIX:$VCPKG_PREFIX
-        export LD_LIBRARY_PATH=$TESSERACT_CPP_PREFIX/lib:$VCPKG_PREFIX/lib
+        # libblasfeo.so.0 alone (native-linux), not the pixi env's lib with conda's libgcc runtime
+        export LD_LIBRARY_PATH=$TESSERACT_CPP_PREFIX/lib:$VCPKG_PREFIX/lib:$BLASFEO_RUNTIME_DIR
         python -m pip wheel . -w dist --no-build-isolation --no-deps \
-          -Ccmake.define.CMAKE_C_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_CXX_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_POLICY_VERSION_MINIMUM=3.5
+          -Ccmake.define.CMAKE_C_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_CXX_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+          -Ccmake.define.blasfeo_DIR="$BLASFEO_CMAKE_DIR"
         auditwheel show dist/*.whl
         auditwheel repair --plat ${{ matrix.config.plat }} -w wheelhouse dist/*.whl
+    - name: bundled BLASFEO micro-architecture
+      # x86-64: the X64_INTEL_CORE build or fail; aarch64: report the library's features
+      shell: bash
+      working-directory: tesseract_nanobind
+      run: |
+        source $GITHUB_WORKSPACE/venv/bin/activate
+        python scripts/check_wheel_blasfeo.py wheelhouse/*.whl --work-dir "$RUNNER_TEMP/blasfeo-check"
     - name: binding compiler statistics
       if: ${{ !cancelled() && steps.native.outputs.compiler-cache-key != '' }}
       shell: bash
@@ -241,6 +251,38 @@ jobs:
       with:
         python-version: '${{ matrix.config.python_version }}'
         architecture: ${{ matrix.config.arch }}
+    # BLASFEO is conda-forge's libblasfeo (X64_INTEL_CORE) from the locked pixi env `blasfeo`, as
+    # on Linux; only the prefix is used, the env stays unactivated.
+    - uses: prefix-dev/setup-pixi@v0.8.0
+      with:
+        pixi-version: v0.70.1
+        manifest-path: tesseract_nanobind/pyproject.toml
+        environments: blasfeo
+        locked: true
+        cache: true
+    # The root is <prefix>\Library. Exported in Windows form for the cmd steps and Python, plus a
+    # forward-slash BLASFEO_CMAKE_DIR for CMake. BLASFEO_RUNTIME_DIR holds blasfeo.dll alone for
+    # delvewheel: Library\bin may also carry the env's MSVC and UCRT runtime DLLs.
+    - name: libblasfeo from the locked pixi env
+      working-directory: tesseract_nanobind
+      shell: bash
+      run: |
+        prefix=$(cygpath -w "$(pixi run --frozen -e blasfeo printenv CONDA_PREFIX)")
+        root="$prefix\\Library"
+        posix_root=$(cygpath -u "$root")
+        for path in "$posix_root/bin/blasfeo.dll" "$posix_root/lib/blasfeo.lib" \
+                    "$posix_root/include/blasfeo.h" "$posix_root/share/cmake/blasfeo/blasfeoConfig.cmake"; do
+          test -f "$path" || { echo "::error::$path does not exist (blasfeo prefix)"; exit 1; }
+        done
+        runtime=$(cygpath -u "$RUNNER_TEMP")/blasfeo-runtime
+        mkdir -p "$runtime"
+        cp "$posix_root/bin/blasfeo.dll" "$runtime/"
+        {
+          echo "BLASFEO_PREFIX=$prefix"
+          echo "BLASFEO_ROOT=$root"
+          echo "BLASFEO_CMAKE_DIR=$(cygpath -m "$root")/share/cmake/blasfeo"
+          echo "BLASFEO_RUNTIME_DIR=$(cygpath -w "$runtime")"
+        } >> "$GITHUB_ENV"
     - name: pip3
       run: |
         python -m pip install colcon-common-extensions vcs2l delvewheel ${{ env.NB_BUILD_REQS }}
@@ -260,7 +302,7 @@ jobs:
     - name: vcs import
       if: steps.native_cache.outputs.native-run == ''
       shell: bash
-      run: python tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ matrix.config.vcpkg_triplet }} --root "$GITHUB_WORKSPACE"
+      run: python tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ matrix.config.vcpkg_triplet }} --root "$GITHUB_WORKSPACE" --blasfeo-prefix "$BLASFEO_PREFIX"
     - name: restore vcpkg binary packages
       id: vcpkg_cache
       if: steps.native_cache.outputs.native-run == '' && steps.native_cache.outputs.vcpkg-run == ''
@@ -274,7 +316,7 @@ jobs:
       shell: cmd
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
-        python tesseract_nanobind\scripts\native_stack.py vcpkg --triplet ${{ matrix.config.vcpkg_triplet }} --root "%GITHUB_WORKSPACE%" --binary-cache "%RUNNER_TEMP%\vcpkg_cache"
+        python tesseract_nanobind\scripts\native_stack.py vcpkg --triplet ${{ matrix.config.vcpkg_triplet }} --root "%GITHUB_WORKSPACE%" --blasfeo-prefix "%BLASFEO_PREFIX%" --binary-cache "%RUNNER_TEMP%\vcpkg_cache"
         if %ERRORLEVEL% GEQ 1 exit 1
     - name: save vcpkg binary packages
       if: steps.vcpkg.outcome == 'success' && steps.vcpkg_cache.outcome == 'success' && steps.vcpkg_cache.outputs.cache-hit != 'true'
@@ -324,7 +366,7 @@ jobs:
       shell: cmd
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
-        python tesseract_nanobind\scripts\native_stack.py colcon --triplet ${{ matrix.config.vcpkg_triplet }} --root "%GITHUB_WORKSPACE%"
+        python tesseract_nanobind\scripts\native_stack.py colcon --triplet ${{ matrix.config.vcpkg_triplet }} --root "%GITHUB_WORKSPACE%" --blasfeo-prefix "%BLASFEO_PREFIX%"
         if %ERRORLEVEL% GEQ 1 exit 1
     - name: archive installed native stack
       if: steps.native_build.outcome == 'success'
@@ -372,11 +414,16 @@ jobs:
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
         set TESSERACT_CPP_PREFIX=%GITHUB_WORKSPACE%\ws\install
         set CMAKE_PREFIX_PATH=%GITHUB_WORKSPACE%\ws\install;%GITHUB_WORKSPACE%\vcpkg\installed\${{ matrix.config.vcpkg_triplet }}
-        python -m pip wheel . -w dist --no-build-isolation --no-deps -Ccmake.args=-GNinja -Ccmake.define.CMAKE_C_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_CXX_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_POLICY_VERSION_MINIMUM=3.5
+        python -m pip wheel . -w dist --no-build-isolation --no-deps -Ccmake.args=-GNinja -Ccmake.define.CMAKE_C_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_CXX_COMPILER_LAUNCHER=ccache -Ccmake.define.CMAKE_POLICY_VERSION_MINIMUM=3.5 -Ccmake.define.blasfeo_DIR=%BLASFEO_CMAKE_DIR%
         if %ERRORLEVEL% GEQ 1 exit 1
         for %%I in ("dist\*.whl") do set WHEEL_FILE=%%~I
-        python -m delvewheel repair --add-path "%GITHUB_WORKSPACE%\ws\install\bin;%GITHUB_WORKSPACE%\ws\install\lib;%GITHUB_WORKSPACE%\vcpkg\installed\${{ matrix.config.vcpkg_triplet }}\bin" --no-dll "msvcp140.dll;vcomp140.dll" -w wheelhouse "%WHEEL_FILE%"
+        python -m delvewheel repair --add-path "%GITHUB_WORKSPACE%\ws\install\bin;%GITHUB_WORKSPACE%\ws\install\lib;%GITHUB_WORKSPACE%\vcpkg\installed\${{ matrix.config.vcpkg_triplet }}\bin;%BLASFEO_RUNTIME_DIR%" --no-dll "msvcp140.dll;vcomp140.dll" -w wheelhouse "%WHEEL_FILE%"
         if %ERRORLEVEL% GEQ 1 exit 1
+    - name: bundled BLASFEO micro-architecture
+      # the X64_INTEL_CORE build or fail
+      shell: bash
+      working-directory: tesseract_nanobind
+      run: python scripts/check_wheel_blasfeo.py wheelhouse/*.whl --work-dir "$RUNNER_TEMP/blasfeo-check"
     - name: binding compiler statistics
       if: ${{ !cancelled() && steps.compiler_cache.outcome == 'success' }}
       shell: bash
@@ -473,12 +520,13 @@ jobs:
     # the local pixi tasks pass as --libomp-prefix: the version pixi.lock pins, built for macOS
     # 11.0, below OSX_DEPLOYMENT_TARGET (12.0). Homebrew's is built for the runner's macOS (15.0),
     # and the repair refuses a wheel that bundles it. Only the prefix is used: the env stays
-    # unactivated, so the build tools are still Homebrew's and setup-python's.
+    # unactivated, so the build tools are still Homebrew's and setup-python's. BLASFEO likewise comes
+    # from the locked pixi env `blasfeo` (conda-forge's libblasfeo), as on Linux and Windows.
     - uses: prefix-dev/setup-pixi@v0.8.0
       with:
         pixi-version: v0.70.1
         manifest-path: tesseract_nanobind/pyproject.toml
-        environments: default
+        environments: default blasfeo
         locked: true
         cache: true
     - name: libomp from the locked pixi env
@@ -490,6 +538,20 @@ jobs:
           test -f "$path" || { echo "::error::$path does not exist (libomp prefix)"; exit 1; }
         done
         echo "LIBOMP_PREFIX=$prefix" >> "$GITHUB_ENV"
+    - name: libblasfeo from the locked pixi env
+      working-directory: tesseract_nanobind
+      shell: bash
+      run: |
+        prefix=$(pixi run --frozen -e blasfeo printenv CONDA_PREFIX)
+        for path in "$prefix/lib/libblasfeo.0.dylib" "$prefix/include/blasfeo.h" \
+                    "$prefix/share/cmake/blasfeo/blasfeoConfig.cmake"; do
+          test -f "$path" || { echo "::error::$path does not exist (blasfeo prefix)"; exit 1; }
+        done
+        {
+          echo "BLASFEO_PREFIX=$prefix"
+          echo "BLASFEO_ROOT=$prefix"
+          echo "BLASFEO_CMAKE_DIR=$prefix/share/cmake/blasfeo"
+        } >> "$GITHUB_ENV"
     - name: pip3
       run: |
         python3 -m pip install colcon-common-extensions vcs2l ${{ env.NB_BUILD_REQS }}
@@ -507,7 +569,7 @@ jobs:
       if: steps.native_cache.outputs.native-run == ''
       shell: bash
       run: |
-        python3 tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX"
+        python3 tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX" --blasfeo-prefix "$BLASFEO_PREFIX"
     - name: restore vcpkg binary packages
       id: vcpkg_cache
       if: steps.native_cache.outputs.native-run == '' && steps.native_cache.outputs.vcpkg-run == ''
@@ -520,7 +582,7 @@ jobs:
       if: steps.native_cache.outputs.native-run == ''
       shell: bash
       run: |
-        python3 tesseract_nanobind/scripts/native_stack.py vcpkg --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX" --binary-cache "$RUNNER_TEMP/vcpkg_cache"
+        python3 tesseract_nanobind/scripts/native_stack.py vcpkg --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX" --blasfeo-prefix "$BLASFEO_PREFIX" --binary-cache "$RUNNER_TEMP/vcpkg_cache"
     - name: save vcpkg binary packages
       if: steps.vcpkg.outcome == 'success' && steps.vcpkg_cache.outcome == 'success' && steps.vcpkg_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5
@@ -557,7 +619,7 @@ jobs:
       if: steps.native_cache.outputs.native-run == ''
       shell: bash
       run: |
-        python3 tesseract_nanobind/scripts/native_stack.py colcon --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX"
+        python3 tesseract_nanobind/scripts/native_stack.py colcon --triplet ${{ matrix.config.arch }}-osx-dynamic-release --root "$GITHUB_WORKSPACE" --libomp-prefix "$LIBOMP_PREFIX" --blasfeo-prefix "$BLASFEO_PREFIX"
     - name: archive installed native stack
       if: steps.native_build.outcome == 'success'
       shell: bash
@@ -613,7 +675,8 @@ jobs:
           -Ccmake.define.OpenMP_C_LIB_NAMES=libomp \
           "-Ccmake.define.OpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp" \
           "-Ccmake.define.OpenMP_C_FLAGS=-Xpreprocessor -fopenmp" \
-          -Ccmake.define.OpenMP_libomp_LIBRARY="$LIBOMP_PREFIX/lib/libomp.dylib"
+          -Ccmake.define.OpenMP_libomp_LIBRARY="$LIBOMP_PREFIX/lib/libomp.dylib" \
+          -Ccmake.define.blasfeo_DIR="$BLASFEO_CMAKE_DIR"
     - name: binding compiler statistics
       if: ${{ !cancelled() && steps.compiler_cache.outcome == 'success' }}
       shell: bash
@@ -632,7 +695,13 @@ jobs:
           --lib-dir "$GITHUB_WORKSPACE/ws/install/lib" \
           --lib-dir "$GITHUB_WORKSPACE/vcpkg/installed/${{ matrix.config.arch }}-osx-dynamic-release/lib" \
           --lib-dir "$LIBOMP_PREFIX/lib" \
+          --lib-dir "$BLASFEO_ROOT/lib" \
           --out wheelhouse
+    - name: bundled BLASFEO micro-architecture
+      # arm64: report the library's features
+      shell: bash
+      working-directory: tesseract_nanobind
+      run: python3 scripts/check_wheel_blasfeo.py wheelhouse/*.whl --work-dir "$RUNNER_TEMP/blasfeo-check"
     - name: support data wheel for the tests
       id: test_wheels
       shell: bash

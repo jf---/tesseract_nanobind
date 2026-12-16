@@ -5,7 +5,9 @@ description: >-
   published for the next run. The one path of the wheel workflow's Linux legs and the binding audit.
   Needs the repository checked out at `tesseract_nanobind/` (the native-cache action's layout) and
   CCACHE_DIR in the job env; the stack lands under $GITHUB_WORKSPACE (`ws/install`,
-  `vcpkg/installed/<triplet>`) and the build venv at $GITHUB_WORKSPACE/venv.
+  `vcpkg/installed/<triplet>`) and the build venv at $GITHUB_WORKSPACE/venv. BLASFEO is
+  conda-forge's libblasfeo from the locked pixi env `blasfeo`; the job env gets BLASFEO_PREFIX
+  (= BLASFEO_ROOT), BLASFEO_CMAKE_DIR and BLASFEO_RUNTIME_DIR (libblasfeo.so.0 alone).
 inputs:
   arch:
     required: true
@@ -74,6 +76,37 @@ runs:
         tar xzf "$aa_tar"
         sudo install -m 0644 autoconf-archive-*/m4/*.m4 "$(aclocal --print-ac-dir)/"
         ls "$(aclocal --print-ac-dir)"/ax_*.m4 | wc -l
+    # BLASFEO, the dense kernels of PIQP (trajopt), is conda-forge's libblasfeo from the locked
+    # pixi env `blasfeo`: on x86-64 its X64_INTEL_CORE build (SSE3), which runs on any x86-64 CPU
+    # a wheel lands on. Only the prefix is used: the env stays unactivated.
+    - uses: prefix-dev/setup-pixi@v0.8.0
+      with:
+        pixi-version: v0.70.1
+        manifest-path: tesseract_nanobind/pyproject.toml
+        environments: blasfeo
+        locked: true
+        cache: true
+    # BLASFEO_RUNTIME_DIR holds libblasfeo.so.0 alone, for the binding build and auditwheel: the
+    # env's lib also carries conda's libgcc runtime (libgomp among it), which on LD_LIBRARY_PATH
+    # would win over the system copies the stack was compiled against and be bundled instead.
+    - name: libblasfeo from the locked pixi env
+      shell: bash
+      working-directory: tesseract_nanobind
+      run: |
+        prefix=$(pixi run --frozen -e blasfeo printenv CONDA_PREFIX)
+        for path in "$prefix/lib/libblasfeo.so.0" "$prefix/include/blasfeo.h" \
+                    "$prefix/share/cmake/blasfeo/blasfeoConfig.cmake"; do
+          test -f "$path" || { echo "::error::$path does not exist (blasfeo prefix)"; exit 1; }
+        done
+        runtime="$RUNNER_TEMP/blasfeo-runtime"
+        mkdir -p "$runtime"
+        ln -sf "$prefix/lib/libblasfeo.so.0" "$runtime/libblasfeo.so.0"
+        {
+          echo "BLASFEO_PREFIX=$prefix"
+          echo "BLASFEO_ROOT=$prefix"
+          echo "BLASFEO_CMAKE_DIR=$prefix/share/cmake/blasfeo"
+          echo "BLASFEO_RUNTIME_DIR=$runtime"
+        } >> "$GITHUB_ENV"
     - name: pip
       shell: bash
       env:
@@ -99,7 +132,7 @@ runs:
       shell: bash
       run: |
         source $GITHUB_WORKSPACE/venv/bin/activate
-        python tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE"
+        python tesseract_nanobind/scripts/native_stack.py sources --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE" --blasfeo-prefix "$BLASFEO_PREFIX"
     - name: restore vcpkg binary packages
       id: vcpkg_cache
       if: steps.native_cache.outputs.native-run == '' && steps.native_cache.outputs.vcpkg-run == ''
@@ -113,7 +146,7 @@ runs:
       shell: bash
       run: |
         source $GITHUB_WORKSPACE/venv/bin/activate
-        python tesseract_nanobind/scripts/native_stack.py vcpkg --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE" --binary-cache "$RUNNER_TEMP/vcpkg_cache"
+        python tesseract_nanobind/scripts/native_stack.py vcpkg --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE" --blasfeo-prefix "$BLASFEO_PREFIX" --binary-cache "$RUNNER_TEMP/vcpkg_cache"
     - name: save vcpkg binary packages
       if: steps.vcpkg.outcome == 'success' && steps.vcpkg_cache.outcome == 'success' && steps.vcpkg_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5
@@ -152,7 +185,7 @@ runs:
       shell: bash
       run: |
         source $GITHUB_WORKSPACE/venv/bin/activate
-        python tesseract_nanobind/scripts/native_stack.py colcon --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE"
+        python tesseract_nanobind/scripts/native_stack.py colcon --triplet ${{ inputs.vcpkg-triplet }} --root "$GITHUB_WORKSPACE" --blasfeo-prefix "$BLASFEO_PREFIX"
     - name: archive installed native stack
       if: steps.native_build.outcome == 'success'
       shell: bash
