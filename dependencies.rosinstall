@@ -30,8 +30,8 @@
 - git:
     local-name: trajopt
     # master 963baf7d + tesseract-robotics/trajopt#628 (the bindings call the constructors and
-    # calcJacobianBlock it defines), #629, and #638 (PIQP 0.8; the sizes the bindings check
-    # QPSolver updates against) with #632, which it is stacked on
+    # calcJacobianBlock it defines), #629, and #638 (PIQP 0.8, its derivatives, and the sizes
+    # the bindings check QPSolver updates against) with #632, which it is stacked on
     uri: https://github.com/jf---/trajopt.git
     version: 569b5a184254a0e63d53337b651e7759a9583884
 - git:
