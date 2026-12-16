@@ -60,6 +60,44 @@ A sub-build that has configured once keeps its cached `CMAKE_OSX_DEPLOYMENT_TARG
 skips the sub-builds. Changing the target therefore needs a fresh `ws/build` and `ws/install`;
 ccache recompiles, since the target is part of every compile command.
 
+## BLASFEO
+
+PIQP's `sparse_multistage` KKT solver exists only in a PIQP built with BLASFEO. Nobody builds
+BLASFEO here: `libblasfeo` 0.1.4.3 comes from conda-forge through the locked pixi env `blasfeo`,
+which holds it and its own dependencies only, and trajopt (`TRAJOPT_PIQP_BLASFEO_ROOT`) builds the
+PIQP it clones against it.
+
+```bash
+BLASFEO_PREFIX="$(pixi run --locked -e blasfeo 'echo $CONDA_PREFIX')"
+python scripts/native_stack.py all --blasfeo-prefix "$BLASFEO_PREFIX"   # pixi run native-build passes it
+```
+
+- `colcon`, `all` and `exec` refuse to run without `--blasfeo-prefix`
+  (`MissingBlasfeoPrefixError`), or with a prefix that lacks `blasfeo_target.h`, the library or
+  `blasfeoConfig.cmake` (`InvalidBlasfeoPrefixError`). On Windows BLASFEO is under the prefix's
+  `Library`.
+- The prefix is passed by path (`TRAJOPT_PIQP_BLASFEO_ROOT`, `blasfeo_DIR`) and never joins
+  `CMAKE_PREFIX_PATH`: PIQP's installed config `find_dependency(blasfeo)`s, so every consumer of
+  it (trajopt_sco, trajopt_sqp, the bindings) needs `blasfeo_DIR`. Without it their
+  `find_package(piqp QUIET)` drops PIQP silently.
+- BLASFEO compiles for one micro-architecture and dispatches nothing at run time. On x86-64 the
+  env pins conda-forge's X64_INTEL_CORE build (build 100+n, SSE3; the 300+n builds are
+  X64_INTEL_HASWELL and need AVX2 and FMA), so the wheel runs on every x86-64 CPU.
+  `scripts/check_wheel_blasfeo.py` loads the bundled library and refuses AVX, AVX2 or FMA.
+  arm64 macOS gets ARMV8A_APPLE_M1, Linux aarch64 ARMV8A_ARM_CORTEX_A76.
+- The colcon identity holds the BLASFEO (root and a hash of its header, libraries and CMake
+  config). When it changes, the stage removes `ws/build` and `ws/install` first: trajopt would
+  otherwise find the earlier PIQP installed and keep it (and refuses one without BLASFEO).
+- On Linux the env's `lib/` also holds conda's libgomp and libgcc_s; the loader path gets
+  `<root>/blasfeo_runtime`, links to libblasfeo alone, so neither shadows the system's.
+- Windows links conda-forge's `blasfeo.dll` as it is: it is built by clang-cl (MSVC ABI, C
+  interface, imports only `VCRUNTIME140` and the UCRT), and conda-forge's own MSVC-built `piqp`
+  links the same package. delvewheel bundles it.
+- The repairs bundle libblasfeo; its licence ships as
+  `tesseract_robotics/third_party_licenses/blasfeo/LICENSE.txt`.
+
+`sparse_multistage_parallel` also needs PIQP built with OpenMP, which trajopt's is not.
+
 ## Plugin search path
 
 Left at their default, tesseract and tesseract_planning compile `${CMAKE_INSTALL_PREFIX}/lib` into
