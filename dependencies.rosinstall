@@ -31,9 +31,11 @@
     local-name: trajopt
     # master 963baf7d + tesseract-robotics/trajopt#628 (the bindings call the constructors and
     # calcJacobianBlock it defines), #629, and #638 (PIQP 0.8, its derivatives, and the sizes
-    # the bindings check QPSolver updates against) with #632, which it is stacked on
+    # the bindings check QPSolver updates against) with #632, which it is stacked on, + the
+    # TRAJOPT_PIQP_BLASFEO_ROOT option (PIQP built with BLASFEO from a given prefix; not yet
+    # proposed upstream). Branch build/piqp-blasfeo-option on the fork.
     uri: https://github.com/jf---/trajopt.git
-    version: 569b5a184254a0e63d53337b651e7759a9583884
+    version: 571934be697d45184a0c2b2879347308687b5517
 - git:
     local-name: descartes_light
     uri: https://github.com/swri-robotics/descartes_light.git

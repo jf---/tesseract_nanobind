@@ -38,8 +38,10 @@ UPSTREAM_SOURCES: tuple[UpstreamSource, ...] = (
     UpstreamSource(
         repository="tesseract-robotics/trajopt",
         fork="jf---/trajopt",
-        sha="569b5a184254a0e63d53337b651e7759a9583884",
+        sha="571934be697d45184a0c2b2879347308687b5517",
         base_master_sha="963baf7d",
-        carried_pull_requests=(628, 629, 632, 638),  # #638 is stacked on #632
+        # #638 is stacked on #632; on top, the TRAJOPT_PIQP_BLASFEO_ROOT option, not yet an
+        # upstream PR (branch build/piqp-blasfeo-option of the fork)
+        carried_pull_requests=(628, 629, 632, 638),
     ),
 )
