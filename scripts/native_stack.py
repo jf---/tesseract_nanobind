@@ -184,7 +184,8 @@ class Stack:
     root: Path
     binary_cache: Path
     libomp_prefix: Path | None
-    blasfeo_prefix: Path | None
+    # None: the sources and vcpkg stages, which need no BLASFEO; blasfeo_root() refuses it.
+    blasfeo_prefix: Path | None = None
 
     @property
     def host(self) -> Host:

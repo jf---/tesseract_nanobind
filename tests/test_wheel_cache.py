@@ -50,6 +50,7 @@ def test_native_artifact_name_carries_the_libomp(tmp_path: Path) -> None:
         "image": "20261116.1",
         "compiler": "Apple clang version 17.0.0",
         "homebrew": "gcc 16.1.0",
+        "blasfeo": "libblasfeo 0.1.4.3 hadf3516_102",
         "libomp": "llvm-openmp 23.1.5 hdb3d66b_0",
     }
     name = wheel_cache.native_artifact_name(environment)

@@ -142,7 +142,7 @@ def build_environment(platform: str, workspace: Path) -> dict[str, str]:
 
 def native_artifact_name(environment: dict[str, str]) -> str:
     """Use readable platform and toolchain versions as the artifact name."""
-    keys = ("platform", "image", "compiler", "homebrew", "libomp", "blasfeo")
+    keys = ("platform", "image", "compiler", "blasfeo", "homebrew", "libomp")
     versions = "-".join(environment[k] for k in keys)
     return "native-stack-" + re.sub(r"[^a-zA-Z0-9_.-]+", "-", versions).strip("-")
 

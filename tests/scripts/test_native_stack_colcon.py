@@ -14,6 +14,21 @@ sys.modules["native_stack"] = native_stack
 _spec.loader.exec_module(native_stack)
 
 
+def _blasfeo_prefix(tmp_path: Path, triplet: str) -> Path:
+    """Stand-in for the blasfeo pixi env: blasfeo_root() checks these files exist."""
+    prefix = tmp_path / "blasfeo"
+    root = prefix / "Library" if "windows" in triplet else prefix
+    library = {"linux": "libblasfeo.so", "osx": "libblasfeo.dylib", "windows": "blasfeo.lib"}
+    files = ["include/blasfeo_target.h", "share/cmake/blasfeo/blasfeoConfig.cmake"]
+    files.append("lib/" + library[native_stack.Host.of_triplet(triplet).name])
+    if "windows" in triplet:
+        files.append("bin/blasfeo.dll")
+    for name in files:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).touch()
+    return prefix
+
+
 def _cmake_args(tmp_path: Path, triplet: str, monkeypatch) -> list[str]:
     # The args are under test, not the machine: colcon need not be installed.
     monkeypatch.setattr(native_stack, "require_tool", lambda name: name)
@@ -28,6 +43,7 @@ def _cmake_args(tmp_path: Path, triplet: str, monkeypatch) -> list[str]:
         root=tmp_path / "root",
         binary_cache=tmp_path / "cache",
         libomp_prefix=libomp,
+        blasfeo_prefix=_blasfeo_prefix(tmp_path, triplet),
     )
     args, _env = native_stack.colcon_command(stack)
     return args[args.index("--cmake-args") + 1 :]
@@ -75,6 +91,7 @@ def test_colcon_meta_names_each_package_args(tmp_path, monkeypatch):
         root=tmp_path / "root",
         binary_cache=tmp_path / "cache",
         libomp_prefix=None,
+        blasfeo_prefix=_blasfeo_prefix(tmp_path, "x64-linux-dynamic-release"),
     )
     stack.vcpkg_prefix.mkdir(parents=True)
     stack.src.mkdir(parents=True)
@@ -129,6 +146,7 @@ def _stack(tmp_path: Path, triplet: str, monkeypatch) -> "native_stack.Stack":
         root=tmp_path / "root",
         binary_cache=tmp_path / "cache",
         libomp_prefix=libomp,
+        blasfeo_prefix=_blasfeo_prefix(tmp_path, triplet),
     )
 
 
