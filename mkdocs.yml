@@ -241,6 +241,7 @@ extra:
 # toolchain's requirements are inputs, not pages. So are the gallery cards `players.py` writes.
 exclude_docs: |
   plans/
+  state/
   superpowers/
   includes/
   demos/cards/
