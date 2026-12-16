@@ -27,6 +27,10 @@ from .piqp_stage_qp import (
 # Every optimality condition holds to this. The solver stops at SOLVER_EPS on its own scaled
 # residuals; two orders of headroom cover the unscaling and the products of slacks and duals.
 KKT_ATOL = 100 * SOLVER_EPS
+# Two KKT solvers reach the same solution to this: each is within the solver tolerance of the
+# one optimum, and the Hessian's smallest eigenvalue (2 * DIAGONAL_WEIGHT = 1) does not amplify
+# a residual of SOLVER_EPS beyond the same two orders of headroom.
+SOLUTION_ATOL = 100 * SOLVER_EPS
 # The test QP must have inequalities and bounds that are clearly active and clearly inactive:
 # max(slack, dual) of every side is above this, six orders above the solver tolerance.
 STRICT_COMPLEMENTARITY = 1e-3
@@ -117,6 +121,20 @@ def test_result_before_the_first_solve_raises():
     """PIQP's result is uninitialized memory until a solve reaches it."""
     with pytest.raises(tsqp.PIQPNotRunError):
         tsqp.PIQPSolver().solver().result()
+
+
+def test_sparse_multistage_reaches_the_sparse_ldlt_solution():
+    """PIQP's multistage KKT solver needs BLASFEO; without it PIQP rejects the setting."""
+    qp = stage_qp()
+    reference = solved(qp, tsqp.PIQPKKTSolver.sparse_ldlt)
+
+    multistage = solved(qp, tsqp.PIQPKKTSolver.sparse_multistage)
+
+    assert multistage.solver().result().info.status == tsqp.PIQPStatus.PIQP_SOLVED
+    np.testing.assert_allclose(
+        multistage.getSolution(), reference.getSolution(), atol=SOLUTION_ATOL
+    )
+    assert kkt_certificate(qp, multistage).worst <= KKT_ATOL
 
 
 def test_kkt_solver_enum_has_piqp_08s_parallel_multistage():
