@@ -60,10 +60,11 @@
     version: e2df2bb1552848e7660d992cdc6102f70ff8c1dc
 - git:
     local-name: coal
-    # devel a0c4b8c8 + coal-library/coal#822 (GEOM_CUSTOM), the head of that pull request. Branch
-    # nanobind-pin/3224051c on the fork.
+    # devel a0c4b8c8 + coal-library/coal#822 (GEOM_CUSTOM), the head of that pull request, +
+    # coal-library/coal#938 (contacts missed when GJK's momentum cancels). Branch
+    # integration/aligned-shapes on the fork.
     uri: https://github.com/jf---/coal.git
-    version: 3224051c9cdb440fc20633dbf4de1bf64af35d33
+    version: 2132d36dfb2c54e8092ced63a721821583ee1455
 - git:
     local-name: tesseract_collision_coal
     # main 72e85ed + active uncast meshes, query options, bounded CLOSEST, narrowphase counts, the

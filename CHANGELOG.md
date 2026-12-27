@@ -46,6 +46,8 @@
 
 ### Fixed
 
+- **Coal detects contacts between aligned boxes and cones** — accelerated GJK could miss a 50 mm overlap when consecutive search directions cancelled. The wheel includes [Coal #938](https://github.com/coal-library/coal/pull/938). The discrete manager tests check penetration depths and the sign of a small gap on Coal, Bullet and FCL.
+
 - **The macOS and Windows wheel jobs install the pinned build requirements** — `${{ env.NB_BUILD_REQS }}` was pasted into their `run:` scripts, where `scikit-build-core>=0.11` reads as `scikit-build-core` with its output redirected to a file `=0.11`: scikit-build-core and setuptools-scm went in unpinned. The jobs now expand `$NB_BUILD_REQS` in bash.
 - **Single-vector FK, Jacobian and IK check the number of joint values ([#528])** — `calcFwdKin` and `calcJacobian` of `JointGroup` and `ForwardKinematics`, and the seed of `calcInvKin` of `KinematicGroup` and `InverseKinematics`, raise `ValueError: got 2 joint values, expected 6`, as the `*_each` forms did. A short vector was read past its end and gave a plausible pose; a long one was cut off.
 - **`Robot.fk` and `Robot.get_joint_limits` work on a group without an IK solver ([#529])** — both asked the environment for a `KinematicGroup` and raised `KeyError`, although neither uses IK.
