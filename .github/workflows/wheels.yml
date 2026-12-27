@@ -28,6 +28,10 @@ on:
     - cron: '17 3 * * 1'
   workflow_dispatch:
     inputs:
+      replay:
+        description: Linux artifact tests from upstream PR numbers and run IDs
+        type: string
+        default: '[]'
       refresh-native:
         description: Rebuild the native stack while reusing vcpkg binary packages
         type: boolean
@@ -38,7 +42,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.replay && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -56,11 +60,70 @@ env:
   # run script, `>=` parses as a shell redirection.
 
 jobs:
+
+  linux-replay:
+    name: 'PR #${{ matrix.source.pr }} · ${{ matrix.config.artifact }}'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/linux-pr-replay-1227' && inputs.replay != '[]'
+    # No colcon/vcpkg install on these runners: plugins must come from the wheel.
+    timeout-minutes: 45
+    runs-on: ${{ matrix.config.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(inputs.replay) }}
+        config:
+          - {runner: ubuntu-24.04, artifact: linux-x64}
+          - {runner: ubuntu-24.04-arm, artifact: linux-arm64}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: tesseract-robotics/tesseract_nanobind
+        ref: refs/pull/${{ matrix.source.pr }}/merge
+        persist-credentials: false
+        path: tesseract_nanobind
+    - uses: actions/download-artifact@v8
+      with:
+        name: python-wheels-${{ matrix.config.artifact }}
+        repository: tesseract-robotics/tesseract_nanobind
+        run-id: ${{ matrix.source.run }}
+        github-token: ${{ github.token }}
+        path: test-wheels
+    - uses: actions/download-artifact@v8
+      with:
+        name: python-wheels-support-any
+        repository: tesseract-robotics/tesseract_nanobind
+        run-id: ${{ matrix.source.run }}
+        github-token: ${{ github.token }}
+        path: test-wheels
+    - name: fetch the TWC workcell the rail tests load
+      run: git -C tesseract_nanobind submodule update --init --depth 1 ws/src/tesseract_ros_workcell
+    - uses: ./tesseract_nanobind/.github/actions/test_python_ver
+      with:
+        python_version: "3.12"
+        wheel_dir: ${{ github.workspace }}/test-wheels
+    - name: verify support dependency and source alignment
+      shell: bash
+      working-directory: tesseract_nanobind
+      run: |
+        "$TEST_PYTHON" scripts/check_wheel_sources.py
+        "$TEST_PYTHON" - <<'EOF'
+        from importlib.metadata import metadata, version
+        from packaging.requirements import Requirement
+        name = "tesseract-robotics-nanobind"
+        requirements = [Requirement(r) for r in metadata(name).get_all("Requires-Dist")]
+        support = [r for r in requirements if r.name == name + "-support"]
+        assert len(support) == 1, support
+        assert str(support[0].specifier) == "==" + version(name), support
+        assert support[0].marker is None, support  # a plain install brings it, not an extra
+        assert version(name + "-support") == version(name)
+        EOF
+
   # packaging/tests: the scripts this workflow runs (wheel_cache, repair_macos_wheel,
   # check_wheel_sources) and the support package's metadata. Outside the suite's testpaths and
   # free of the bindings, so no build job runs them; they start with the builds and take seconds.
   # One Linux leg: the scripts' platform cases are unit tests with the tools mocked.
   packaging-tests:
+    if: github.ref != 'refs/heads/ci/linux-pr-replay-1227'
     runs-on: ubuntu-24.04
     # A cold pixi env install takes under a minute; a hung job otherwise holds a runner for 6 h.
     timeout-minutes: 10
@@ -74,6 +137,7 @@ jobs:
       run: pixi run --frozen -e packaging-test test-packaging
 
   build-ubuntu:
+    if: github.ref != 'refs/heads/ci/linux-pr-replay-1227'
     name: native-linux-${{ matrix.config.arch }}
     timeout-minutes: 180
     # Runs on the host runner: johnwason/vcpkg-action uses the host workspace path, which does not
@@ -228,6 +292,7 @@ jobs:
         retention-days: 2
 
   build-win:
+    if: github.ref != 'refs/heads/ci/linux-pr-replay-1227'
     name: native-win-${{ matrix.config.arch }}
     # A new runner image can miss every cached vcpkg package: 2.8 h to compile them, then about 1 h
     # for colcon, the wheel and the tests of three Pythons.
@@ -464,6 +529,7 @@ jobs:
         retention-days: 2
 
   build-macos:
+    if: github.ref != 'refs/heads/ci/linux-pr-replay-1227'
     name: native-macos-${{ matrix.config.arch }}
     timeout-minutes: 180
     runs-on: ${{ matrix.config.runner }}
@@ -833,7 +899,7 @@ jobs:
   collect-wheels:
     timeout-minutes: 10
     needs: [build-ubuntu, build-win, build-macos]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.ref != 'refs/heads/ci/linux-pr-replay-1227' }}
     runs-on: ubuntu-24.04
     steps:
     - name: Download CI artifacts
